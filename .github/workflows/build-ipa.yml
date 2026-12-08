@@ -38,16 +38,50 @@ jobs:
           plutil -help >/dev/null 2>&1 && echo "plutil OK"
 
       # MFi 身份属于私有材料，绝不入库。若你在仓库 Secrets 里放了身份，
-      # 这里在编译机临时还原；没有也没关系，App 装好后按文档用文件 App 导入。
+      # 这里在编译机临时还原并自动转换格式；没有也能编译，App 装好后按文档导入。
+      #
+      # Secret: MFI_IDENTITY_ZIP_BASE64 = 身份文件 zip 的 base64
+      # 支持两种输入格式，脚本自动识别：
+      #   A) OpenXPlay 原始格式：identity.pk8 + certificate.p7b  -> 自动转换成三件套
+      #   B) 已转换三件套：certificate.p7b + leaf.cer + private.x963 -> 直接使用
       - name: Restore MFi identity (optional)
         env:
           MFI_ZIP_B64: ${{ secrets.MFI_IDENTITY_ZIP_BASE64 }}
         if: env.MFI_ZIP_B64 != ''
         run: |
-          mkdir -p App/BundledIdentity
+          set -euo pipefail
+          rm -rf /tmp/mfi-in /tmp/mfi.zip
+          mkdir -p /tmp/mfi-in
           echo "$MFI_ZIP_B64" | base64 --decode > /tmp/mfi.zip
-          unzip -o /tmp/mfi.zip -d App/BundledIdentity
+          unzip -o -q /tmp/mfi.zip -d /tmp/mfi-in
           rm -f /tmp/mfi.zip
+          # zip 里若套了一层目录，把文件摊平到 /tmp/mfi-in
+          find /tmp/mfi-in -mindepth 2 -type f -exec mv -f {} /tmp/mfi-in/ \; 2>/dev/null || true
+          find /tmp/mfi-in -mindepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
+          echo "--- 身份输入文件 ---"
+          ls -l /tmp/mfi-in
+
+          rm -rf App/BundledIdentity
+          mkdir -p App/BundledIdentity
+
+          if [ -f /tmp/mfi-in/identity.pk8 ] && [ -f /tmp/mfi-in/certificate.p7b ]; then
+            echo "检测到 OpenXPlay 格式（identity.pk8 + certificate.p7b），自动转换为三件套"
+            rm -rf /tmp/mfi-out
+            swift Tools/convert_diplay_identity.swift /tmp/mfi-in /tmp/mfi-out
+            cp -f /tmp/mfi-out/certificate.p7b /tmp/mfi-out/leaf.cer /tmp/mfi-out/private.x963 App/BundledIdentity/
+            rm -rf /tmp/mfi-out
+          elif [ -f /tmp/mfi-in/certificate.p7b ] && [ -f /tmp/mfi-in/leaf.cer ] && [ -f /tmp/mfi-in/private.x963 ]; then
+            echo "检测到已转换三件套，直接打包"
+            cp -f /tmp/mfi-in/certificate.p7b /tmp/mfi-in/leaf.cer /tmp/mfi-in/private.x963 App/BundledIdentity/
+          else
+            echo "::error::身份文件格式无法识别。需要 identity.pk8+certificate.p7b，或 certificate.p7b+leaf.cer+private.x963"
+            ls -l /tmp/mfi-in
+            exit 1
+          fi
+
+          chmod 600 App/BundledIdentity/*
+          rm -rf /tmp/mfi-in
+          echo "--- 将被打包进 App 的身份文件 ---"
           ls -l App/BundledIdentity
 
       - name: Generate Xcode project
