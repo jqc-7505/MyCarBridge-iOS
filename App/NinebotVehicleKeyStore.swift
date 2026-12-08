@@ -51,9 +51,20 @@ struct NinebotVehicleKeyStore {
         guard status == errSecSuccess else { throw Failure.system(status) }
         guard let data = result as? Data,
               let record = try? JSONDecoder().decode(Record.self, from: data),
-              [record.confirmedKey, record.pendingKey].allSatisfy({ $0 == nil || $0!.count == 32 || $0!.count == 16 })
+              Self.hasValidKeyLengths(record)
         else { throw Failure.invalidRecord }
         return record
+    }
+
+    /// Split out of the guard above: keeping the array literal, optional
+    /// unwrapping and closure together in one expression made Swift's type
+    /// checker time out under newer Xcode releases.
+    private static func hasValidKeyLengths(_ record: Record) -> Bool {
+        for key in [record.confirmedKey, record.pendingKey] {
+            guard let key else { continue }
+            if key.count != 32 && key.count != 16 { return false }
+        }
+        return true
     }
 
     /// Reuse a pending key on an explicitly requested retry instead of overwriting it,
