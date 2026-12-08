@@ -1,0 +1,91 @@
+# 云端编译 MyCarBridge 未签名 IPA
+# 用法：把本工程推到你自己的 GitHub 仓库 -> Actions 标签页 -> 运行 "Build MyCarBridge IPA" -> 下载产物
+# 本机无需 Xcode。GitHub 提供免费 macOS 运行器（公开仓库 unlimited / 私有仓库每月额度）。
+
+name: Build MyCarBridge IPA
+
+on:
+  workflow_dispatch: # 手动触发
+  push:
+    tags:
+      - 'v*'          # 打 v 开头的标签也会触发
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          python3 --version
+          plutil -help >/dev/null 2>&1 && echo "plutil OK"
+
+      # MFi 身份属于私有材料，绝不入库。若你在仓库 Secrets 里放了身份，
+      # 这里在编译机临时还原；没有也没关系，App 装好后按文档用文件 App 导入。
+      - name: Restore MFi identity (optional)
+        env:
+          MFI_ZIP_B64: ${{ secrets.MFI_IDENTITY_ZIP_BASE64 }}
+        if: env.MFI_ZIP_B64 != ''
+        run: |
+          mkdir -p App/BundledIdentity
+          echo "$MFI_ZIP_B64" | base64 --decode > /tmp/mfi.zip
+          unzip -o /tmp/mfi.zip -d App/BundledIdentity
+          rm -f /tmp/mfi.zip
+          ls -l App/BundledIdentity
+
+      - name: Generate Xcode project
+        env:
+          TDS_BUNDLE_IDENTIFIER: com.mycarbridge.app
+        run: python3 Tools/generate_project.py
+
+      - name: Build (unsigned, device IPA)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="$(find build/ios/Build/Products/Release-iphoneos -maxdepth 1 -name 'TDSCarKit.app' -print -quit)"
+          test -n "$APP" || { echo "未找到编译产物 .app"; exit 1; }
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../MyCarBridge-unsigned.ipa Payload
+          cd ..
+          ls -lh MyCarBridge-unsigned.ipa
+          shasum -a 256 MyCarBridge-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyCarBridge-unsigned-IPA
+          path: build/MyCarBridge-unsigned.ipa
+          retention-days: 30
